@@ -36,7 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-DB_URL = os.environ.get("DB_URL", "https://vip-viral-videos-916c1-default-rtdb.firebaseio.com").rstrip("/")
+DB_URL = os.environ.get("DB_URL", "https://golden-reword-default-rtdb.firebaseio.com").rstrip("/")
 DB_SECRET = os.environ.get("DB_SECRET", "").strip()
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
 TG_API = os.environ.get("TG_API", "https://api.telegram.org").rstrip("/")
