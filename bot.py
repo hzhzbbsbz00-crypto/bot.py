@@ -142,15 +142,35 @@ def video_link(vid, settings=None):
     return f"{base}?start=video_{cid}"
 
 
-def open_button_for_video(vid, settings):
-    """ভিডিও খোলার বাটন: মিনি অ্যাপ লিংক থাকলে url বাটন, নাহলে WEBAPP_URL দিয়ে web_app বাটন।"""
-    base = (settings.get("bot_app_link") or "").strip().rstrip("/")
-    if base and has_app_path(base) and not WEBAPP_URL:
-        return {"text": "🎥 Watch Full Video", "url": f"{base}?startapp=video_{clean_id(vid)}"}
-    if WEBAPP_URL:
+_me = {}
+
+
+def direct_link(vid, settings):
+    """এক ক্লিকে মিনি অ্যাপ খোলার url (ফরওয়ার্ড করলেও থাকে)। সম্ভব না হলে খালি।"""
+    base = (settings.get("bot_app_link") or "").strip().rstrip("/").split("?")[0]
+    if base and has_app_path(base):
+        return f"{base}?startapp=video_{clean_id(vid)}"
+    if not _me:
+        _me.update(tg("getMe").get("result") or {})
+    if _me.get("has_main_web_app"):
+        return f"https://t.me/{_me.get('username')}?startapp=video_{clean_id(vid)}"
+    return ""
+
+
+def share_link(vid, settings):
+    link = direct_link(vid, settings)
+    if link:
+        return link
+    return f"https://t.me/{_me.get('username')}?start=video_{clean_id(vid)}"
+
+
+def open_button_for_video(vid, settings, private=False):
+    """সবসময় url বাটন; শুধু /start-এর উত্তরে সরাসরি লিংক না থাকলে web_app।"""
+    link = direct_link(vid, settings)
+    if not link and private and WEBAPP_URL:
         sep = "&" if "?" in WEBAPP_URL else "?"
         return {"text": "🎥 Watch Full Video", "web_app": {"url": f"{WEBAPP_URL}{sep}video={clean_id(vid)}"}}
-    return None
+    return {"text": "🎥 Watch Full Video", "url": link or share_link(vid, settings)}
 
 
 def open_button_app(settings):
@@ -201,12 +221,12 @@ def handle_start(msg):
         key = next((k for k in (vid, "-" + vid) if k in videos), None)
         if key:
             v = videos[key]
-            btn = open_button_for_video(key, settings)
+            btn = open_button_for_video(key, settings, private=True)
             rows = [[btn]] if btn else []
             sent = tg("sendPhoto", {
                 "chat_id": chat_id,
                 "photo": v.get("image_url", ""),
-                "caption": f"🎬 <b>{html.escape(v.get('name', ''))}</b>",
+                "caption": f"🎬 <b>{html.escape(v.get('name', ''))}</b>\n\n🎥 <a href=\"{share_link(key, settings)}\">Watch Full Video</a>",
                 "parse_mode": "HTML",
                 "reply_markup": {"inline_keyboard": rows} if rows else None,
             })
@@ -248,10 +268,7 @@ def handle_inline(q):
         if key:
             v = videos[key]
             settings = get_settings()
-            link = video_link(key, settings)
-            if not has_app_path((settings.get("bot_app_link") or "").split("?")[0]):
-                me = tg("getMe").get("result", {})
-                link = f"https://t.me/{me.get('username')}?start=video_{clean_id(key)}"
+            link = share_link(key, settings)
             name = v.get("name", "") or "Video"
             markup = {"inline_keyboard": [[{"text": "🎥 Watch Full Video", "url": link}]]}
             image = v.get("image_url", "")
@@ -317,7 +334,7 @@ def resolve_buttons(cfg, vid, settings):
         text, url = (b.get("text") or "").strip(), (b.get("url") or "").strip()
         if not text or not url:
             continue
-        if WEBAPP_URL and url in ("{VIDEO_LINK}", link):
+        if url in ("{VIDEO_LINK}", link):
             btn = open_button_for_video(vid, settings)
             rows.append([{**btn, "text": text}])
             continue
@@ -336,6 +353,7 @@ def send_inbox_message(uid, vid, video, cfg, settings):
     if cfg.get("caption_extra"):
         caption += "\n\n" + html.escape(cfg["caption_extra"])
     rows = resolve_buttons(cfg, vid, settings)
+    caption += f'\n\n🎥 <a href="{html.escape(share_link(vid, settings))}">Watch Full Video</a>'
     markup = {"inline_keyboard": rows} if rows else None
     for _ in range(2):
         res = tg("sendPhoto", {"chat_id": uid, "photo": video.get("image_url", ""), "caption": caption,
