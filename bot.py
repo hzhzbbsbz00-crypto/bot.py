@@ -27,6 +27,7 @@ import sys
 import json
 import time
 import html
+import re
 import threading
 import traceback
 import urllib.request
@@ -144,7 +145,7 @@ def video_link(vid, settings=None):
 def open_button_for_video(vid, settings):
     """ভিডিও খোলার বাটন: মিনি অ্যাপ লিংক থাকলে url বাটন, নাহলে WEBAPP_URL দিয়ে web_app বাটন।"""
     base = (settings.get("bot_app_link") or "").strip().rstrip("/")
-    if base and has_app_path(base):
+    if base and has_app_path(base) and not WEBAPP_URL:
         return {"text": "🎥 Watch Full Video", "url": f"{base}?startapp=video_{clean_id(vid)}"}
     if WEBAPP_URL:
         sep = "&" if "?" in WEBAPP_URL else "?"
@@ -202,6 +203,15 @@ def handle_start(msg):
             v = videos[key]
             btn = open_button_for_video(key, settings)
             rows = [[btn]] if btn else []
+            sent = tg("sendPhoto", {
+                "chat_id": chat_id,
+                "photo": v.get("image_url", ""),
+                "caption": f"🎬 <b>{html.escape(v.get('name', ''))}</b>",
+                "parse_mode": "HTML",
+                "reply_markup": {"inline_keyboard": rows} if rows else None,
+            })
+            if sent.get("ok"):
+                return
             tg("sendMessage", {
                 "chat_id": chat_id,
                 "text": f"🎬 <b>{html.escape(v.get('name', ''))}</b>\n\nভিডিওটি দেখতে নিচের বাটনে চাপুন 👇",
@@ -228,9 +238,39 @@ def handle_start(msg):
     })
 
 
+def handle_inline(q):
+    """শেয়ার বাটন: ছবি + ক্যাপশন + ভিডিও খোলার বাটন।"""
+    m = re.match(r"^video_(.+)$", (q.get("query") or "").strip())
+    results = []
+    if m:
+        videos = db_get("videos") or {}
+        key = next((k for k in (m.group(1), "-" + m.group(1)) if k in videos), None)
+        if key:
+            v = videos[key]
+            settings = get_settings()
+            link = video_link(key, settings)
+            if not has_app_path((settings.get("bot_app_link") or "").split("?")[0]):
+                me = tg("getMe").get("result", {})
+                link = f"https://t.me/{me.get('username')}?start=video_{clean_id(key)}"
+            name = v.get("name", "") or "Video"
+            markup = {"inline_keyboard": [[{"text": "🎥 Watch Full Video", "url": link}]]}
+            image = v.get("image_url", "")
+            if image.startswith("http"):
+                results = [{"type": "photo", "id": clean_id(key)[:60], "photo_url": image,
+                            "thumbnail_url": image, "caption": name, "reply_markup": markup}]
+            else:
+                results = [{"type": "article", "id": clean_id(key)[:60], "title": name,
+                            "input_message_content": {"message_text": name}, "reply_markup": markup}]
+    res = tg("answerInlineQuery", {"inline_query_id": q["id"], "results": results, "cache_time": 30})
+    if not res.get("ok"):
+        log("inline ত্রুটি:", res.get("description"))
+
+
 def handle_update(up):
     try:
-        if "message" in up:
+        if "inline_query" in up:
+            handle_inline(up["inline_query"])
+        elif "message" in up:
             m = up["message"]
             if m.get("chat", {}).get("type") == "private":
                 text = (m.get("text") or "")
@@ -256,7 +296,7 @@ def polling_loop():
     log("polling শুরু")
     while True:
         res = tg("getUpdates", {"offset": offset, "timeout": 25,
-                                "allowed_updates": ["message", "my_chat_member"]}, timeout=40)
+                                "allowed_updates": ["message", "my_chat_member", "inline_query"]}, timeout=40)
         if not res.get("ok"):
             if res.get("error_code") == 409:
                 log("❌ 409: একই টোকেনে আরেকটা বট/স্ক্রিপ্ট চলছে। পুরনো bot.py বন্ধ করুন।")
@@ -277,9 +317,17 @@ def resolve_buttons(cfg, vid, settings):
         text, url = (b.get("text") or "").strip(), (b.get("url") or "").strip()
         if not text or not url:
             continue
+        if WEBAPP_URL and url in ("{VIDEO_LINK}", link):
+            btn = open_button_for_video(vid, settings)
+            rows.append([{**btn, "text": text}])
+            continue
         url = url.replace("{VIDEO_LINK}", link).replace("{ID}", clean_id(vid))
         if url.startswith("http://") or url.startswith("https://"):
             rows.append([{"text": text, "url": url}])
+    if not rows:
+        btn = open_button_for_video(vid, settings)
+        if btn:
+            rows.append([btn])
     return rows
 
 
