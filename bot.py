@@ -1,29 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-VIP VIRAL VIDEOS — Telegram Bot (bot.py)
-
-কী কী করে:
-  1. /start               → ইউজারকে bot_users এ সেভ করে + ওয়েলকাম মেসেজ (App বাটন + Main Channel বাটন)
-  2. /start video_ID      → ওই ভিডিওর লিংক থেকে এলে সরাসরি সেই ভিডিও খোলার বাটন দেয়
-                            (এই ভিডিও মেসেজ ১০ সেকেন্ড পর অটো ডিলিট হয়)
-  3. নতুন ভিডিও আপলোড     → অ্যাডমিন প্যানেলে যোগ করা সব চ্যানেলে ছবি + নাম + বাটন পোস্ট,
-                             আর সব ইউজারের ইনবক্সে শুধু নোটিশ + চ্যানেল বাটন (ভিডিও লিংক যায় না)
-                             (চ্যানেলে পোস্ট করতে বটকে প্রতিটা চ্যানেলে অ্যাডমিন বানাতে হবে)
-  4. ১২ ঘন্টা (প্যানেলের সেটিং) পর → ইনবক্স থেকে ওই মেসেজ অটো ডিলিট (অ্যাডমিন প্যানেল বন্ধ থাকলেও)
-  5. বট ব্লক করলে → ইউজারকে blocked মার্ক করে, পরে আর পাঠায় না
-
-কোনো বাইরের লাইব্রেরি লাগে না (শুধু Python 3.8+)।
-
-চালানোর নিয়ম:
-  BOT_TOKEN=123:ABC python3 bot.py
-
-Environment variables:
-  BOT_TOKEN   (বাধ্যতামূলক)  BotFather এর টোকেন
-  DB_URL      Firebase RTDB URL (ডিফল্ট নিচে দেওয়া আছে)
-  DB_SECRET   (ঐচ্ছিক) RTDB rules লক করা থাকলে database secret
-  WEBAPP_URL  (ঐচ্ছিক) VIP_VIRAL_VIDEOS.html যেখানে হোস্ট করা, যেমন https://yoursite.com/VIP_VIRAL_VIDEOS.html
-              অ্যাডমিন সেটিংসে Bot App Link এ মিনি অ্যাপের সরাসরি লিংক (t.me/BOT/APP) থাকলে এটা লাগে না
-  PORT        Render/হোস্টিংয়ের জন্য (হেলথ চেক পোর্ট), থাকলে নিজে থেকে চালু হয়
+VIP VIRAL VIDEOS — Telegram Bot (bot.py) + Auto Withdraw Proof System
 """
 import os
 import sys
@@ -31,6 +8,7 @@ import json
 import time
 import html
 import re
+import random
 import threading
 import traceback
 import urllib.request
@@ -38,6 +16,8 @@ import urllib.error
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from PIL import Image, ImageDraw, ImageFont
+import requests
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 DB_URL = os.environ.get("DB_URL", "https://golden-reword-default-rtdb.firebaseio.com").rstrip("/")
@@ -46,11 +26,15 @@ WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
 TG_API = os.environ.get("TG_API", "https://api.telegram.org").rstrip("/")
 PORT = os.environ.get("PORT", "").strip()
 
-VIDEO_CHECK_EVERY = int(os.environ.get('VIDEO_CHECK_EVERY', 20))      # সেকেন্ড: নতুন ভিডিও আছে কিনা দেখা
-CLEAN_EVERY = int(os.environ.get('CLEAN_EVERY', 60))            # সেকেন্ড: মেয়াদ শেষ মেসেজ ডিলিট
-START_VIDEO_TTL = 10        # সেকেন্ড: /start করে পাওয়া ভিডিও মেসেজ কতক্ষণ পর ডিলিট হবে
-HEARTBEAT_EVERY = 30        # সেকেন্ড: "বট অনলাইন" সিগন্যাল (অ্যাডমিন প্যানেল এটা দেখে ডুপ্লিকেট পাঠায় না)
-SEND_BATCH = 25             # এক সেকেন্ডে কতজনকে পাঠানো হবে (Telegram সীমা ~30/সেকেন্ড)
+# ===== পেমেন্ট প্রুফ কনফিগারেশন =====
+PROOF_CHANNEL_ID = os.environ.get("PROOF_CHANNEL_ID", "@Payment_Prof6").strip()
+PROOF_INTERVAL = int(os.environ.get("PROOF_INTERVAL", 60))  # ৬০ সেকেন্ড
+
+VIDEO_CHECK_EVERY = int(os.environ.get('VIDEO_CHECK_EVERY', 20))
+CLEAN_EVERY = int(os.environ.get('CLEAN_EVERY', 60))
+START_VIDEO_TTL = 10
+HEARTBEAT_EVERY = 30
+SEND_BATCH = 25
 
 
 def log(*a):
@@ -68,7 +52,6 @@ def _request(url, data=None, method=None, timeout=35):
 
 
 def tg(method, payload=None, timeout=35):
-    """Telegram Bot API কল। সবসময় dict ফেরত দেয় (ok / error_code / description)।"""
     try:
         return _request(f"{TG_API}/bot{BOT_TOKEN}/{method}", payload or {}, "POST", timeout)
     except urllib.error.HTTPError as e:
@@ -129,13 +112,11 @@ def clean_id(vid):
 
 
 def has_app_path(link):
-    # https://t.me/BOT/APP  → true,   https://t.me/BOT → false
     parts = link.replace("https://", "").replace("http://", "").strip("/").split("/")
     return len(parts) >= 3 and parts[0].lower() in ("t.me", "telegram.me")
 
 
 def video_link(vid, settings=None):
-    """অ্যাডমিন প্যানেলের videoDeepLink() এর সাথে হুবহু মিল।"""
     settings = settings or get_settings()
     base = (settings.get("bot_app_link") or "").strip().rstrip("/")
     cid = clean_id(vid)
@@ -150,7 +131,6 @@ _me = {}
 
 
 def direct_link(vid, settings):
-    """এক ক্লিকে মিনি অ্যাপ খোলার url (ফরওয়ার্ড করলেও থাকে)। সম্ভব না হলে খালি।"""
     base = (settings.get("bot_app_link") or "").strip().rstrip("/").split("?")[0]
     if base and has_app_path(base):
         return f"{base}?startapp=video_{clean_id(vid)}"
@@ -169,7 +149,6 @@ def share_link(vid, settings):
 
 
 def open_button_for_video(vid, settings, private=False):
-    """সবসময় url বাটন; শুধু /start-এর উত্তরে সরাসরি লিংক না থাকলে web_app।"""
     link = direct_link(vid, settings)
     if not link and private and WEBAPP_URL:
         sep = "&" if "?" in WEBAPP_URL else "?"
@@ -207,7 +186,6 @@ def mark_blocked(uid, blocked=True):
 
 # ===================== /start & updates =====================
 def delete_later(chat_id, message_id, seconds):
-    """নির্দিষ্ট সময় পর মেসেজ ডিলিট। queue-তেও রাখা হয়, যাতে বট রিস্টার্ট হলেও ক্লিনার ডিলিট করে।"""
     key = f"start_{chat_id}_{message_id}"
     db_put(f"inbox_queue/{key}", {"delete_at": int(time.time() * 1000) + seconds * 1000,
                                   "sent": {str(chat_id): message_id}})
@@ -215,7 +193,7 @@ def delete_later(chat_id, message_id, seconds):
     def run():
         res = tg("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
         if res.get("ok"):
-            db_delete(f"inbox_queue/{key}")   # ব্যর্থ হলে queue-তে থাকে, ক্লিনার আবার চেষ্টা করবে
+            db_delete(f"inbox_queue/{key}")
 
     t = threading.Timer(seconds, run)
     t.daemon = True
@@ -230,7 +208,6 @@ def handle_start(msg):
     text = (msg.get("text") or "").strip()
     param = text.split(" ", 1)[1].strip() if " " in text else ""
 
-    # ---- শেয়ার করা ভিডিও লিংক থেকে এলে ----
     vid = None
     if param.startswith("video_"):
         vid = param[len("video_"):]
@@ -261,7 +238,6 @@ def handle_start(msg):
                 delete_later(chat_id, sent["result"]["message_id"], START_VIDEO_TTL)
             return
 
-    # ---- সাধারণ ওয়েলকাম ----
     brand = settings.get("welcome_brand") or "VIP VIRAL VIDEOS"
     body = settings.get("welcome_text") or "স্বাগতম! নতুন নতুন ভাইরাল ভিডিও দেখতে নিচের বাটনে চাপুন 👇"
     rows = []
@@ -280,7 +256,6 @@ def handle_start(msg):
 
 
 def handle_inline(q):
-    """শেয়ার বাটন: ছবি + ক্যাপশন + ভিডিও খোলার বাটন।"""
     m = re.match(r"^video_(.+)$", (q.get("query") or "").strip())
     results = []
     if m:
@@ -373,7 +348,6 @@ DEFAULT_INBOX_TEXT = "🔥 নতুন ভিডিও আপলোড কর�
 
 
 def normalize_chat(s):
-    """@username, -100... আইডি বা t.me/username → chat_id। অন্য কিছু হলে খালি।"""
     s = str(s or "").strip()
     m = re.match(r"^(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{4,})/?$", s)
     if m:
@@ -391,7 +365,6 @@ def channel_list(cfg):
 
 
 def inbox_link(cfg, settings):
-    """ইনবক্স নোটিশের চ্যানেল লিংক; আলাদা সেট না থাকলে ওয়েলকামের চ্যানেল লিংক।"""
     link = (cfg.get("inbox_channel_link") or settings.get("channel_link") or "").strip()
     if link.startswith("@"):
         link = "https://t.me/" + link[1:]
@@ -401,7 +374,6 @@ def inbox_link(cfg, settings):
 
 
 def deliver(chat_id, text, markup, photo=None):
-    """একটা মেসেজ পাঠায় (photo থাকলে ছবিসহ)। ফেরত: (সফল?, message_id বা ত্রুটি, error_code)"""
     res = {}
     for _ in range(3):
         if photo is None:
@@ -433,7 +405,6 @@ def send_channel_post(chat_id, vid, video, cfg, settings):
 
 
 def send_inbox_notice(uid, cfg, settings):
-    """ইনবক্সে শুধু নোটিশ + চ্যানেল বাটন। কোনো ভিডিও লিংক যায় না।"""
     text = html.escape(cfg.get("inbox_text") or DEFAULT_INBOX_TEXT)
     link = inbox_link(cfg, settings)
     label = cfg.get("inbox_button_text") or "📢 চ্যানেলে দেখুন"
@@ -452,7 +423,7 @@ def queue_delete(key, hours, title):
 
 
 def post_to_channels(vid, video, cfg, settings, channels):
-    hours = min(47, max(0, int(cfg.get("channel_delete_hours") or 0)))   # 0 = ডিলিট হবে না
+    hours = min(47, max(0, int(cfg.get("channel_delete_hours") or 0)))
     if hours:
         queue_delete(f"{vid}_ch", hours, video.get("name", ""))
     ok = 0
@@ -477,7 +448,7 @@ def broadcast_video(vid, video):
         return
     settings = get_settings()
     if channels:
-        post_to_channels(vid, video, cfg, settings, channels)   # আগে চ্যানেল, যেন নোটিশ পেয়ে ভিডিও পায়
+        post_to_channels(vid, video, cfg, settings, channels)
     if not inbox_on:
         return
     if not inbox_link(cfg, settings):
@@ -511,7 +482,6 @@ def broadcast_video(vid, video):
 
 def video_watcher():
     log("ভিডিও ওয়াচার চালু")
-    # প্রথমবার চালালে পুরনো সব ভিডিও 'পাঠানো হয়েছে' ধরে নেয় (পুরনোগুলো যেন আবার না যায়)
     if db_get("bot_state/initialized") is None:
         keys = (db_get("videos", "shallow=true") or {}).keys()
         db_patch("bot_state/notified", {k: True for k in keys})
@@ -524,7 +494,7 @@ def video_watcher():
             for k in keys:
                 if k in done:
                     continue
-                db_put(f"bot_state/notified/{k}", True)      # আগে মার্ক, যেন দুইবার না যায়
+                db_put(f"bot_state/notified/{k}", True)
                 v = db_get(f"videos/{k}")
                 if v and v.get("image_url"):
                     broadcast_video(k, v)
@@ -562,7 +532,103 @@ def heartbeat():
         time.sleep(HEARTBEAT_EVERY)
 
 
-# ===================== হেলথ সার্ভার (Render ইত্যাদির জন্য) =====================
+# ===================== অটো উইথড্র প্রুফ সিস্টেম =====================
+FIXED_PROOF = {
+    "name": "Md Masum",
+    "amount": "100.0",
+    "method": "Nagad",
+    "number": "017***11",
+    "task": "FB Cookie: 99",
+    "total_wd": 3
+}
+
+
+def generate_proof_image(data):
+    img = Image.new('RGB', (800, 1050), color=(255, 255, 255))
+    draw = ImageDraw.Draw(img)
+
+    try:
+        f_big = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 45)
+        f_med = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 28)
+    except:
+        f_big = f_med = ImageFont.load_default()
+
+    # বৃত্ত ও টিক
+    draw.ellipse((280, 40, 520, 280), outline=(230, 230, 230), width=12)
+    draw.line((350, 160, 390, 200, 460, 120), fill=(34, 150, 34), width=16, joint="curve")
+
+    # হেডিং
+    draw.text((400, 340), "Withdraw Approved", fill=(30, 30, 30), font=f_big, anchor="mm")
+    draw.text((400, 415), "User Withdraw Request Has Been", fill=(50, 50, 50), font=f_med, anchor="mm")
+    draw.text((400, 460), "Successfully Approved", fill=(50, 50, 50), font=f_med, anchor="mm")
+
+    # OK বাটন
+    draw.rounded_rectangle((260, 510, 540, 600), radius=10, fill=(34, 160, 34))
+    draw.text((400, 555), "OK", fill=(255, 255, 255), font=f_med, anchor="mm")
+
+    # ডিটেইলস
+    y = 650
+    draw.line((40, y, 760, y), fill=(50, 50, 50), width=3)
+    y += 30
+    lines = [
+        "New Withdrawal Successful!",
+        f"Name: {data['name']}",
+        f"Total Amount: {data['amount']} Tk",
+        f"Method: {data['method']}",
+        f"Number: {data['number']}",
+        f"Tasks Done: - {data['task']}",
+        f"Total Withdrawals: {data['total_wd']} times",
+        "Keep working and earning!"
+    ]
+    for line in lines:
+        draw.text((40, y), line, fill=(30, 30, 30), font=f_med)
+        y += 45
+
+    img.save("proof.jpg", quality=95)
+    return "proof.jpg"
+
+
+def send_proof_to_channel():
+    data = FIXED_PROOF
+    img_path = generate_proof_image(data)
+
+    caption = (
+        f"🎉 <b>New Withdrawal Successful!</b> 🎉\n"
+        f"👤 <b>Name:</b> {data['name']}\n"
+        f"💰 <b>Total Amount:</b> {data['amount']} ৳\n"
+        f"💳 <b>Method:</b> {data['method']}\n"
+        f"📱 <b>Number:</b> {data['number']}\n"
+        f"📊 <b>Tasks Done:</b>\n- {data['task']}\n"
+        f"🏆 <b>Total Withdrawals:</b> {data['total_wd']} times\n"
+        f"🔥 <i>Keep working and earning!</i>"
+    )
+
+    url = f"{TG_API}/bot{BOT_TOKEN}/sendPhoto"
+    try:
+        with open(img_path, "rb") as photo:
+            r = requests.post(
+                url,
+                data={"chat_id": PROOF_CHANNEL_ID, "caption": caption, "parse_mode": "HTML"},
+                files={"photo": photo},
+                timeout=30
+            )
+        log("📤 প্রুফ পাঠানো হয়েছে:", r.status_code)
+    except Exception as e:
+        log("❌ প্রুফ পাঠাতে সমস্যা:", e)
+
+
+def proof_watcher():
+    log("উইথড্র প্রুফ ওয়াচার চালু →", PROOF_CHANNEL_ID)
+    time.sleep(5)
+    while True:
+        try:
+            send_proof_to_channel()
+        except Exception:
+            traceback.print_exc()
+        time.sleep(PROOF_INTERVAL)
+
+
+# ===================== হেলথ সার্ভার =====================
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -593,7 +659,7 @@ def main():
     log("বট চালু: @" + me["result"].get("username", ""))
     tg("deleteWebhook", {"drop_pending_updates": False})
     start_health()
-    for fn in (heartbeat, video_watcher, cleaner):
+    for fn in (heartbeat, video_watcher, cleaner, proof_watcher):
         threading.Thread(target=fn, daemon=True).start()
     polling_loop()
 
