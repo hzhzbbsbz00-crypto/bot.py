@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 VIP VIRAL VIDEOS — Telegram Bot (bot.py) + Auto Withdraw Proof System
+Total Withdrawals: Random 1 to 1000
 """
 import os
 import sys
@@ -28,7 +29,7 @@ PORT = os.environ.get("PORT", "").strip()
 
 # ===== পেমেন্ট প্রুফ কনফিগারেশন =====
 PROOF_CHANNEL_ID = os.environ.get("PROOF_CHANNEL_ID", "@Payment_Prof6").strip()
-PROOF_INTERVAL = int(os.environ.get("PROOF_INTERVAL", 60))  # ৬০ সেকেন্ড
+PROOF_INTERVAL = int(os.environ.get("PROOF_INTERVAL", 60))  # ৬০ সেকেন্ড = ১ মিনিট
 
 VIDEO_CHECK_EVERY = int(os.environ.get('VIDEO_CHECK_EVERY', 20))
 CLEAN_EVERY = int(os.environ.get('CLEAN_EVERY', 60))
@@ -532,17 +533,39 @@ def heartbeat():
         time.sleep(HEARTBEAT_EVERY)
 
 
-# ===================== অটো উইথড্র প্রুফ সিস্টেম =====================
-FIXED_PROOF = {
-    "name": "Washim",
-    "amount": "100.0",
-    "method": "Nagad",
-    "number": "013***31",
-    "task": "FB Cookie: 98",
-    "total_wd": 6
-}
+# ===================== অটো উইথড্র প্রুফ সিস্টেম (র‍্যান্ডম) =====================
+NAMES_LIST = [
+    "Washim", "Md Masum", "Rakib Hasan", "Sumon Ahmed",
+    "Tanvir Islam", "Sabbir Hossain", "Nayeem Khan", "Arif Chowdhury",
+    "Mehedi Hasan", "Shakil Ahmed", "Rasel Mahmud", "Jahidul Islam"
+]
+
+METHODS_LIST = ["Nagad", "bKash", "Rocket"]
+
+TASKS_LIST = [
+    "FB Cookie: 98", "FB Cookie: 99", "TikTok Task: 50",
+    "YouTube Like: 80", "App Install: 120", "Ad Watch: 60"
+]
+
+AMOUNTS_LIST = ["50.0", "100.0", "150.0", "200.0", "250.0", "300.0"]
 
 WORK_BUTTON_URL = "https://t.me/Gem_Match_Questl_bot"
+
+
+def get_random_proof_data():
+    """প্রতিবার নতুন র‍্যান্ডম ডাটা তৈরি করে (Total Withdrawals 1-1000)"""
+    prefix = random.choice(["013", "014", "015", "016", "017", "018", "019"])
+    suffix = f"{random.randint(10, 99)}"
+    number = f"{prefix}***{suffix}"
+
+    return {
+        "name": random.choice(NAMES_LIST),
+        "amount": random.choice(AMOUNTS_LIST),
+        "method": random.choice(METHODS_LIST),
+        "number": number,
+        "task": random.choice(TASKS_LIST),
+        "total_wd": random.randint(1, 1000)  # ← ১ থেকে ১০০০ পর্যন্ত র‍্যান্ডম
+    }
 
 
 def generate_proof_image():
@@ -576,7 +599,7 @@ def generate_proof_image():
 
 def send_proof_to_channel():
     img_path = generate_proof_image()
-    d = FIXED_PROOF
+    d = get_random_proof_data()
 
     caption = (
         f"🎉 <b>New Withdrawal Successful!</b> 🎉\n"
