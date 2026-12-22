@@ -534,81 +534,82 @@ def heartbeat():
 
 # ===================== অটো উইথড্র প্রুফ সিস্টেম =====================
 FIXED_PROOF = {
-    "name": "Md Masum",
+    "name": "Washim",
     "amount": "100.0",
     "method": "Nagad",
-    "number": "017***11",
-    "task": "FB Cookie: 99",
-    "total_wd": 3
+    "number": "013***31",
+    "task": "FB Cookie: 98",
+    "total_wd": 6
 }
 
+WORK_BUTTON_URL = "https://t.me/Gem_Match_Questl_bot"
 
-def generate_proof_image(data):
-    img = Image.new('RGB', (800, 1050), color=(255, 255, 255))
+
+def generate_proof_image():
+    """শুধু হেডার + টিক + OK বাটনের ছবি তৈরি করে (ভেতরে কোনো ডিটেইলস লেখা নেই)"""
+    img = Image.new('RGB', (800, 800), color=(255, 255, 255))
     draw = ImageDraw.Draw(img)
 
     try:
-        f_big = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 45)
-        f_med = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 28)
+        f_big = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 52)
+        f_med = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 32)
+        f_btn = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 36)
     except:
-        f_big = f_med = ImageFont.load_default()
+        f_big = f_med = f_btn = ImageFont.load_default()
 
-    # বৃত্ত ও টিক
+    # বৃত্ত ও সবুজ টিক চিহ্ন
     draw.ellipse((280, 40, 520, 280), outline=(230, 230, 230), width=12)
-    draw.line((350, 160, 390, 200, 460, 120), fill=(34, 150, 34), width=16, joint="curve")
+    draw.line((350, 160, 390, 200, 460, 120), fill=(34, 150, 34), width=18, joint="curve")
 
     # হেডিং
-    draw.text((400, 340), "Withdraw Approved", fill=(30, 30, 30), font=f_big, anchor="mm")
-    draw.text((400, 415), "User Withdraw Request Has Been", fill=(50, 50, 50), font=f_med, anchor="mm")
-    draw.text((400, 460), "Successfully Approved", fill=(50, 50, 50), font=f_med, anchor="mm")
+    draw.text((400, 380), "Withdraw Approved", fill=(30, 30, 30), font=f_big, anchor="mm")
+    draw.text((400, 460), "User Withdraw Request Has Been", fill=(50, 50, 50), font=f_med, anchor="mm")
+    draw.text((400, 510), "Successfully Approved", fill=(50, 50, 50), font=f_med, anchor="mm")
 
-    # OK বাটন
-    draw.rounded_rectangle((260, 510, 540, 600), radius=10, fill=(34, 160, 34))
-    draw.text((400, 555), "OK", fill=(255, 255, 255), font=f_med, anchor="mm")
-
-    # ডিটেইলস
-    y = 650
-    draw.line((40, y, 760, y), fill=(50, 50, 50), width=3)
-    y += 30
-    lines = [
-        "New Withdrawal Successful!",
-        f"Name: {data['name']}",
-        f"Total Amount: {data['amount']} Tk",
-        f"Method: {data['method']}",
-        f"Number: {data['number']}",
-        f"Tasks Done: - {data['task']}",
-        f"Total Withdrawals: {data['total_wd']} times",
-        "Keep working and earning!"
-    ]
-    for line in lines:
-        draw.text((40, y), line, fill=(30, 30, 30), font=f_med)
-        y += 45
+    # সবুজ OK বাটন
+    draw.rounded_rectangle((260, 580, 540, 680), radius=12, fill=(34, 160, 34))
+    draw.text((400, 630), "OK", fill=(255, 255, 255), font=f_btn, anchor="mm")
 
     img.save("proof.jpg", quality=95)
     return "proof.jpg"
 
 
 def send_proof_to_channel():
-    data = FIXED_PROOF
-    img_path = generate_proof_image(data)
+    img_path = generate_proof_image()
+    d = FIXED_PROOF
 
     caption = (
         f"🎉 <b>New Withdrawal Successful!</b> 🎉\n"
-        f"👤 <b>Name:</b> {data['name']}\n"
-        f"💰 <b>Total Amount:</b> {data['amount']} ৳\n"
-        f"💳 <b>Method:</b> {data['method']}\n"
-        f"📱 <b>Number:</b> {data['number']}\n"
-        f"📊 <b>Tasks Done:</b>\n- {data['task']}\n"
-        f"🏆 <b>Total Withdrawals:</b> {data['total_wd']} times\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"👤 <b>Name:</b> {d['name']}\n"
+        f"💰 <b>Total Amount:</b> {d['amount']} ৳\n"
+        f"💳 <b>Method:</b> {d['method']}\n"
+        f"📱 <b>Number:</b> {d['number']}\n\n"
+        f"📊 <b>Tasks Done:</b>\n"
+        f"- {d['task']}\n\n"
+        f"🏆 <b>Total Withdrawals:</b> {d['total_wd']} times\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
         f"🔥 <i>Keep working and earning!</i>"
     )
+
+    markup = {
+        "inline_keyboard": [
+            [{"text": "Start Work", "url": WORK_BUTTON_URL}],
+            [{"text": "Refer and Earn", "url": WORK_BUTTON_URL}]
+        ]
+    }
 
     url = f"{TG_API}/bot{BOT_TOKEN}/sendPhoto"
     try:
         with open(img_path, "rb") as photo:
             r = requests.post(
                 url,
-                data={"chat_id": PROOF_CHANNEL_ID, "caption": caption, "parse_mode": "HTML"},
+                data={
+                    "chat_id": PROOF_CHANNEL_ID,
+                    "caption": caption,
+                    "parse_mode": "HTML",
+                    "reply_markup": json.dumps(markup)
+                },
                 files={"photo": photo},
                 timeout=30
             )
