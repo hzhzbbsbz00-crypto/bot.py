@@ -5,6 +5,7 @@ VIP VIRAL VIDEOS — Telegram Bot (bot.py)
 কী কী করে:
   1. /start               → ইউজারকে bot_users এ সেভ করে + ওয়েলকাম মেসেজ (App বাটন + Main Channel বাটন)
   2. /start video_ID      → ওই ভিডিওর লিংক থেকে এলে সরাসরি সেই ভিডিও খোলার বাটন দেয়
+                            (এই ভিডিও মেসেজ ১ মিনিট পর অটো ডিলিট হয়)
   3. নতুন ভিডিও আপলোড     → অ্যাডমিন প্যানেলে যোগ করা সব চ্যানেলে ছবি + নাম + বাটন পোস্ট,
                              আর সব ইউজারের ইনবক্সে শুধু নোটিশ + চ্যানেল বাটন (ভিডিও লিংক যায় না)
                              (চ্যানেলে পোস্ট করতে বটকে প্রতিটা চ্যানেলে অ্যাডমিন বানাতে হবে)
@@ -47,6 +48,7 @@ PORT = os.environ.get("PORT", "").strip()
 
 VIDEO_CHECK_EVERY = int(os.environ.get('VIDEO_CHECK_EVERY', 20))      # সেকেন্ড: নতুন ভিডিও আছে কিনা দেখা
 CLEAN_EVERY = int(os.environ.get('CLEAN_EVERY', 60))            # সেকেন্ড: মেয়াদ শেষ মেসেজ ডিলিট
+START_VIDEO_TTL = 60        # সেকেন্ড: /start করে পাওয়া ভিডিও মেসেজ কতক্ষণ পর ডিলিট হবে
 HEARTBEAT_EVERY = 30        # সেকেন্ড: "বট অনলাইন" সিগন্যাল (অ্যাডমিন প্যানেল এটা দেখে ডুপ্লিকেট পাঠায় না)
 SEND_BATCH = 25             # এক সেকেন্ডে কতজনকে পাঠানো হবে (Telegram সীমা ~30/সেকেন্ড)
 
@@ -204,6 +206,22 @@ def mark_blocked(uid, blocked=True):
 
 
 # ===================== /start & updates =====================
+def delete_later(chat_id, message_id, seconds):
+    """নির্দিষ্ট সময় পর মেসেজ ডিলিট। queue-তেও রাখা হয়, যাতে বট রিস্টার্ট হলেও ক্লিনার ডিলিট করে।"""
+    key = f"start_{chat_id}_{message_id}"
+    db_put(f"inbox_queue/{key}", {"delete_at": int(time.time() * 1000) + seconds * 1000,
+                                  "sent": {str(chat_id): message_id}})
+
+    def run():
+        res = tg("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+        if res.get("ok"):
+            db_delete(f"inbox_queue/{key}")   # ব্যর্থ হলে queue-তে থাকে, ক্লিনার আবার চেষ্টা করবে
+
+    t = threading.Timer(seconds, run)
+    t.daemon = True
+    t.start()
+
+
 def handle_start(msg):
     chat_id = msg["chat"]["id"]
     user = msg.get("from") or {}
@@ -232,14 +250,15 @@ def handle_start(msg):
                 "parse_mode": "HTML",
                 "reply_markup": {"inline_keyboard": rows} if rows else None,
             })
+            if not sent.get("ok"):
+                sent = tg("sendMessage", {
+                    "chat_id": chat_id,
+                    "text": f"🎬 <b>{html.escape(v.get('name', ''))}</b>\n\nভিডিওটি দেখতে নিচের বাটনে চাপুন 👇",
+                    "parse_mode": "HTML",
+                    "reply_markup": {"inline_keyboard": rows} if rows else None,
+                })
             if sent.get("ok"):
-                return
-            tg("sendMessage", {
-                "chat_id": chat_id,
-                "text": f"🎬 <b>{html.escape(v.get('name', ''))}</b>\n\nভিডিওটি দেখতে নিচের বাটনে চাপুন 👇",
-                "parse_mode": "HTML",
-                "reply_markup": {"inline_keyboard": rows} if rows else None,
-            })
+                delete_later(chat_id, sent["result"]["message_id"], START_VIDEO_TTL)
             return
 
     # ---- সাধারণ ওয়েলকাম ----
