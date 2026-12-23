@@ -481,6 +481,34 @@ def broadcast_video(vid, video):
     log(f"✅ শেষ: সফল {ok}, ব্যর্থ {fail}", errs or "")
 
 
+def new_push_key():
+    chars = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+    now, stamp = int(time.time() * 1000), ""
+    for _ in range(8):
+        stamp = chars[now % 64] + stamp
+        now //= 64
+    return stamp + "".join(chars[x % 64] for x in os.urandom(12))
+
+
+def scheduler():
+    log("শিডিউলার চালু")
+    while True:
+        try:
+            now = int(time.time() * 1000)
+            items = db_get("scheduled_videos") or {}
+            for sid, v in sorted(items.items(), key=lambda x: x[1].get("publish_at", 0)):
+                if not v.get("publish_at") or v["publish_at"] > now:
+                    continue
+                video = dict(v, created_at=int(time.time() * 1000))
+                video.pop("publish_at")
+                if db_patch("", {f"videos/{new_push_key()}": video,
+                                 f"scheduled_videos/{sid}": None}) is not None:
+                    log("⏰ শিডিউল ভিডিও পোস্ট:", video.get("name"))
+        except Exception:
+            traceback.print_exc()
+        time.sleep(30)
+
+
 def video_watcher():
     log("ভিডিও ওয়াচার চালু")
     if db_get("bot_state/initialized") is None:
@@ -553,7 +581,6 @@ WORK_BUTTON_URL = "https://t.me/Gem_Match_Questl_bot"
 
 
 def get_random_proof_data():
-    """প্রতিবার নতুন র‍্যান্ডম ডাটা তৈরি করে (Total Withdrawals 1-1000)"""
     prefix = random.choice(["013", "014", "015", "016", "017", "018", "019"])
     suffix = f"{random.randint(10, 99)}"
     number = f"{prefix}***{suffix}"
@@ -564,12 +591,11 @@ def get_random_proof_data():
         "method": random.choice(METHODS_LIST),
         "number": number,
         "task": random.choice(TASKS_LIST),
-        "total_wd": random.randint(1, 1000)  # ← ১ থেকে ১০০০ পর্যন্ত র‍্যান্ডম
+        "total_wd": random.randint(1, 1000)
     }
 
 
 def generate_proof_image():
-    """শুধু হেডার + টিক + OK বাটনের ছবি তৈরি করে (ভেতরে কোনো ডিটেইলস লেখা নেই)"""
     img = Image.new('RGB', (800, 800), color=(255, 255, 255))
     draw = ImageDraw.Draw(img)
 
@@ -580,16 +606,13 @@ def generate_proof_image():
     except:
         f_big = f_med = f_btn = ImageFont.load_default()
 
-    # বৃত্ত ও সবুজ টিক চিহ্ন
     draw.ellipse((280, 40, 520, 280), outline=(230, 230, 230), width=12)
     draw.line((350, 160, 390, 200, 460, 120), fill=(34, 150, 34), width=18, joint="curve")
 
-    # হেডিং
     draw.text((400, 380), "Withdraw Approved", fill=(30, 30, 30), font=f_big, anchor="mm")
     draw.text((400, 460), "User Withdraw Request Has Been", fill=(50, 50, 50), font=f_med, anchor="mm")
     draw.text((400, 510), "Successfully Approved", fill=(50, 50, 50), font=f_med, anchor="mm")
 
-    # সবুজ OK বাটন
     draw.rounded_rectangle((260, 580, 540, 680), radius=12, fill=(34, 160, 34))
     draw.text((400, 630), "OK", fill=(255, 255, 255), font=f_btn, anchor="mm")
 
@@ -683,7 +706,8 @@ def main():
     log("বট চালু: @" + me["result"].get("username", ""))
     tg("deleteWebhook", {"drop_pending_updates": False})
     start_health()
-    for fn in (heartbeat, video_watcher, cleaner, proof_watcher):
+    # এখানে scheduler সহ সব থ্রেড চালু করা হলো
+    for fn in (heartbeat, video_watcher, cleaner, scheduler, proof_watcher):
         threading.Thread(target=fn, daemon=True).start()
     polling_loop()
 
