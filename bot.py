@@ -555,6 +555,65 @@ def cleaner():
         time.sleep(CLEAN_EVERY)
 
 
+# ===================== পেমেন্ট Approve → ক্রেতার ইনবক্সে ভিডিও লিংক =====================
+BUY_LINK_TTL = 3600   # ১ ঘন্টা পর মেসেজ ডিলিট
+_retry_at = {}
+
+
+def send_purchase(uid, vid):
+    v = db_get(f"videos/{vid}") or {}
+    link = str(v.get("download_link") or "").strip()
+    if not link.startswith("http"):
+        log(f"❌ ভিডিও {vid}: সঠিক লিংক নেই")
+        return False
+    res = tg("sendMessage", {
+        "chat_id": uid,
+        "text": f"✅ <b>পেমেন্ট Approve হয়েছে!</b>\n\n🎬 {html.escape(v.get('name', ''))}\n\n"
+                "⏳ এই মেসেজটি ১ ঘন্টা পর ডিলিট হয়ে যাবে।",
+        "parse_mode": "HTML",
+        "protect_content": True,
+        "reply_markup": {"inline_keyboard": [[{"text": "🎥 ভিডিও দেখুন", "url": link}]]},
+    })
+    if not res.get("ok"):
+        log(f"❌ {uid} কে লিংক পাঠানো যায়নি: {res.get('description')}")
+        return False
+    mid = res["result"]["message_id"]
+    db_put(f"inbox_queue/buy_{uid}_{vid}",
+           {"delete_at": int(time.time() * 1000) + BUY_LINK_TTL * 1000, "sent": {str(uid): mid}})
+    return True
+
+
+def check_purchases():
+    # _request ব্যবহার করা হয়েছে যাতে ডাটাবেস ত্রুটিকে "খালি" ধরে না নেয়
+    owned = _request(db_url("owned"), method="GET") or {}
+    if not _request(db_url("bot_state/delivered_init"), method="GET"):
+        old = {f"{u}/{v}": True for u, vs in owned.items() for v in vs}
+        if old:
+            _request(db_url("bot_state/delivered"), old, "PATCH")
+        _request(db_url("bot_state/delivered_init"), True, "PUT")
+        return
+    done = _request(db_url("bot_state/delivered"), method="GET") or {}
+    for uid, vids in owned.items():
+        for vid in vids:
+            key = f"{uid}/{vid}"
+            if vid in (done.get(uid) or {}) or _retry_at.get(key, 0) > time.time():
+                continue
+            if send_purchase(uid, vid):
+                db_put(f"bot_state/delivered/{key}", True)
+            else:
+                _retry_at[key] = time.time() + 300
+
+
+def purchase_watcher():
+    log("পারচেজ ওয়াচার চালু")
+    while True:
+        try:
+            check_purchases()
+        except Exception:
+            traceback.print_exc()
+        time.sleep(10)
+
+
 def heartbeat():
     while True:
         db_put("bot_state/heartbeat", int(time.time() * 1000))
@@ -707,7 +766,7 @@ def main():
     tg("deleteWebhook", {"drop_pending_updates": False})
     start_health()
     # এখানে scheduler সহ সব থ্রেড চালু করা হলো
-    for fn in (heartbeat, video_watcher, cleaner, scheduler, proof_watcher):
+    for fn in (heartbeat, video_watcher, cleaner, scheduler, proof_watcher, purchase_watcher):
         threading.Thread(target=fn, daemon=True).start()
     polling_loop()
 
