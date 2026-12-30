@@ -604,10 +604,65 @@ def check_purchases():
                 _retry_at[key] = time.time() + 300
 
 
+# ===================== SMS মিলিয়ে অটো Approve =====================
+SMS_KEY = os.getenv("SMS_KEY", "").strip()   # Rules-এ দেওয়া গোপন নাম
+MONEY = r"([\d,]+(?:\.\d+)?)"
+
+
+def parse_sms(sender_id, text):
+    """টাকা পাওয়ার SMS হলে (পরিমাণ, প্রেরক, TrxID) দেয়, নাহলে None।"""
+    who = str(sender_id or "").strip().lower()
+    if who == "bkash":
+        m = re.match(r"\s*You have received Tk\s*" + MONEY + r" from (01\d{9})\b", text)
+        t = re.search(r"\bTrxID\s+([A-Z0-9]{6,})", text)
+    elif who == "nagad":
+        m = re.match(r"\s*Money Received\.\s*Amount:\s*Tk\s*" + MONEY + r"\s*Sender:\s*(01\d{9})\b", text)
+        t = re.search(r"\bTxnID:\s*([A-Z0-9]{6,})", text)
+    else:
+        return None
+    if not (m and t):
+        return None
+    return float(m.group(1).replace(",", "")), m.group(2), t.group(1)
+
+
+def auto_approve():
+    if not SMS_KEY:
+        return
+    reqs = _request(db_url("purchase_requests"), method="GET") or {}
+    if not reqs:
+        return
+    inbox = _request(db_url(f"sms_inbox/{SMS_KEY}"), method="GET") or {}
+    payments = {}
+    for sms_id, sms in inbox.items():
+        parsed = parse_sms(sms.get("from"), str(sms.get("text", "")))
+        if parsed:
+            # একই TrxID-র কোনো কপি আগে ব্যবহার হলে পুরো TrxID বাতিল
+            item = payments.setdefault(parsed[2], (sms_id, parsed, bool(sms.get("used"))))
+            if sms.get("used"):
+                payments[parsed[2]] = (item[0], item[1], True)
+    for key, r in reqs.items():
+        trx = str(r.get("trx", "")).upper()
+        if trx not in payments:
+            continue
+        sms_id, (amount, sender, _), used = payments[trx]
+        price = float((db_get(f"videos/{r.get('videoId')}") or {}).get("price") or 0)
+        phone = re.sub(r"\D", "", str(r.get("sender", "")))[-11:]
+        if used or price <= 0 or amount < price or phone != sender:
+            continue
+        # আগে SMS-টা ব্যবহৃত চিহ্নিত করা (এই জায়গা বাইরের কেউ পড়তে/বদলাতে পারে না)
+        _request(db_url(f"sms_inbox/{SMS_KEY}/{sms_id}/used"), key, "PUT")
+        payments[trx] = (sms_id, payments[trx][1], True)
+        _request(db_url(f"owned/{r['uid']}/{r['videoId']}"), True, "PUT")
+        _request(db_url(f"used_trx/{trx}"), key, "PUT")
+        _request(db_url(f"purchase_requests/{key}"), method="DELETE")
+        log(f"✅ অটো Approve: {key} ({trx})")
+
+
 def purchase_watcher():
     log("পারচেজ ওয়াচার চালু")
     while True:
         try:
+            auto_approve()
             check_purchases()
         except Exception:
             traceback.print_exc()
