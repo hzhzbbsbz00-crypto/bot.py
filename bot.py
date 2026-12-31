@@ -566,13 +566,19 @@ def send_purchase(uid, vid):
     if not link.startswith("http"):
         log(f"❌ ভিডিও {vid}: সঠিক লিংক নেই")
         return False
+    rows = [[{"text": "🎥 ভিডিও দেখুন", "url": link}]]
+    channel = SALES_CHANNEL_LINK
+    if not channel and SALES_CHANNEL_ID.startswith("@"):
+        channel = "https://t.me/" + SALES_CHANNEL_ID[1:]
+    if channel.startswith("http"):
+        rows.append([{"text": "📢 অর্ডার চ্যানেল", "url": channel}])
     res = tg("sendMessage", {
         "chat_id": uid,
         "text": f"✅ <b>পেমেন্ট Approve হয়েছে!</b>\n\n🎬 {html.escape(v.get('name', ''))}\n\n"
                 "⏳ এই মেসেজটি ১ ঘন্টা পর ডিলিট হয়ে যাবে।",
         "parse_mode": "HTML",
         "protect_content": True,
-        "reply_markup": {"inline_keyboard": [[{"text": "🎥 ভিডিও দেখুন", "url": link}]]},
+        "reply_markup": {"inline_keyboard": rows},
     })
     if not res.get("ok"):
         log(f"❌ {uid} কে লিংক পাঠানো যায়নি: {res.get('description')}")
@@ -649,24 +655,111 @@ def auto_approve():
         phone = re.sub(r"\D", "", str(r.get("sender", "")))[-11:]
         if used or price <= 0 or amount < price or phone != sender:
             continue
+        if _request(db_url(f"used_trx/{trx}"), method="GET"):
+            continue
         # আগে SMS-টা ব্যবহৃত চিহ্নিত করা (এই জায়গা বাইরের কেউ পড়তে/বদলাতে পারে না)
         _request(db_url(f"sms_inbox/{SMS_KEY}/{sms_id}/used"), key, "PUT")
         payments[trx] = (sms_id, payments[trx][1], True)
         _request(db_url(f"owned/{r['uid']}/{r['videoId']}"), True, "PUT")
-        _request(db_url(f"used_trx/{trx}"), key, "PUT")
+        video = db_get(f"videos/{r['videoId']}") or {}
+        _request(db_url(f"used_trx/{trx}"), {
+            "key": key, "uid": str(r["uid"]), "videoId": r["videoId"], "title": video.get("name", ""),
+            "method": r.get("method", ""), "sender": sender, "amount": amount,
+            "t": int(time.time() * 1000)}, "PUT")
         _request(db_url(f"purchase_requests/{key}"), method="DELETE")
         log(f"✅ অটো Approve: {key} ({trx})")
 
 
-def purchase_watcher():
-    log("পারচেজ ওয়াচার চালু")
-    while True:
+# ===================== বিক্রি: ডুপ্লিকেট TrxID রিজেক্ট + চ্যানেলে বিস্তারিত =====================
+SALES_CHANNEL_ID = os.environ.get("SALES_CHANNEL_ID", "@VIP_VIRAL_VIDEO_ORDERS").strip()
+SALES_CHANNEL_LINK = os.environ.get("SALES_CHANNEL_LINK", "").strip()
+
+
+def clean_trx(trx):
+    return re.sub(r"[^A-Z0-9]", "", str(trx or "").upper())
+
+
+def mask_number(number):
+    n = re.sub(r"\D", "", str(number or ""))[-11:]
+    return f"{n[:5]}xxx{n[-3:]}" if len(n) == 11 else "xxx"
+
+
+def reject_duplicates():
+    """আগে ব্যবহৃত বা অন্য রিকোয়েস্টে থাকা TrxID আবার দিলে রিজেক্ট।"""
+    reqs = _request(db_url("purchase_requests"), method="GET") or {}
+    if not reqs:
+        return
+    used = _request(db_url("used_trx"), method="GET") or {}
+    seen = set()
+    for key, r in sorted(reqs.items(), key=lambda x: (x[1].get("t") or 0, x[0])):
+        trx = clean_trx(r.get("trx"))
+        if not trx:
+            continue
+        if trx not in used and trx not in seen:
+            seen.add(trx)
+            continue
+        old = used.get(trx)
+        owner = old.get("key") if isinstance(old, dict) else old
+        _request(db_url(f"purchase_requests/{key}"), method="DELETE")
+        if owner == key:  # আগেই Approve হয়েছে, শুধু বাকি থাকা রিকোয়েস্ট মোছা
+            continue
+        tg("sendMessage", {
+            "chat_id": r.get("uid"),
+            "text": f"❌ পেমেন্ট রিজেক্ট হয়েছে।\n\nTransaction ID {trx} আগে ব্যবহার করা হয়েছে।",
+        })
+        log(f"⛔ ডুপ্লিকেট TrxID রিজেক্ট: {key} ({trx})")
+
+
+def sale_text(trx, s):
+    name = db_get(f"bot_users/{s.get('uid')}/name") or "User"
+    when = time.strftime("%d-%m-%Y, %I:%M %p", time.gmtime(int(s.get("t") or 0) / 1000 + 6 * 3600))
+    return ("🛒 <b>নতুন ভিডিও বিক্রি</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"👤 <b>নাম:</b> {html.escape(str(name))}\n"
+            f"📱 <b>নাম্বার:</b> {mask_number(s.get('sender'))}\n"
+            f"💳 <b>মেথড:</b> {html.escape(str(s.get('method') or ''))}\n"
+            f"🧾 <b>Transaction ID:</b> <code>{html.escape(trx)}</code>\n"
+            f"💰 <b>টাকা:</b> ৳{float(s.get('amount') or 0):g}\n"
+            f"🎬 <b>ভিডিও:</b> {html.escape(str(s.get('title') or ''))}\n"
+            f"🕒 <b>সময়:</b> {when}")
+
+
+def post_sales():
+    if not SALES_CHANNEL_ID:
+        return
+    used = _request(db_url("used_trx", "shallow=true"), method="GET") or {}
+    posted = _request(db_url("bot_state/sales_posted", "shallow=true"), method="GET") or {}
+    for trx in used:
+        if trx in posted or _retry_at.get("sale/" + trx, 0) > time.time():
+            continue
         try:
-            auto_approve()
-            check_purchases()
+            path = urllib.parse.quote(trx)
+            s = _request(db_url(f"used_trx/{path}"), method="GET")
+            if isinstance(s, dict):
+                res = tg("sendMessage", {"chat_id": SALES_CHANNEL_ID, "text": sale_text(trx, s),
+                                         "parse_mode": "HTML"})
+                if not res.get("ok"):
+                    log("❌ বিক্রির তথ্য চ্যানেলে যায়নি:", res.get("description"))
+                    _retry_at["sale/" + trx] = time.time() + 300
+                    continue
+            # পুরনো (শুধু লেখা) রেকর্ড পোস্ট হয় না, শুধু চিহ্নিত হয়
+            _request(db_url(f"bot_state/sales_posted/{path}"), True, "PUT")
         except Exception:
             traceback.print_exc()
-        time.sleep(10)
+            _retry_at["sale/" + trx] = time.time() + 300
+
+
+def purchase_watcher():
+    log("পারচেজ ওয়াচার চালু")
+    if not SALES_CHANNEL_ID:
+        log("⚠️ SALES_CHANNEL_ID সেট করা নেই, বিক্রির তথ্য চ্যানেলে যাবে না")
+    while True:
+        for job in (reject_duplicates, auto_approve, check_purchases, post_sales):
+            try:
+                job()
+            except Exception:
+                traceback.print_exc()
+        time.sleep(3)
 
 
 def heartbeat():
