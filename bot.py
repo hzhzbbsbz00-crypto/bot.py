@@ -737,7 +737,8 @@ def post_sales():
             s = _request(db_url(f"used_trx/{path}"), method="GET")
             if isinstance(s, dict):
                 res = tg("sendMessage", {"chat_id": SALES_CHANNEL_ID, "text": sale_text(trx, s),
-                                         "parse_mode": "HTML"})
+                                         "parse_mode": "HTML", "reply_markup": {"inline_keyboard": [[
+                    {"text": "📂 ALL VIDEO", "url": "https://t.me/+897AG2d4kOY4M2I1"}]]}})
                 if not res.get("ok"):
                     log("❌ বিক্রির তথ্য চ্যানেলে যায়নি:", res.get("description"))
                     _retry_at["sale/" + trx] = time.time() + 300
